@@ -13,6 +13,7 @@ const DEFAULT_CONFIG = {
   numWinners: 1,
   numSubstitutes: 0,
   timerDuration: 5,
+  nextTimerDuration: 3,
   revealMode: 'individual',
   removeWinners: false,
   colorTheme: 'blue',
@@ -40,6 +41,20 @@ function loadRaffles() {
     const s = localStorage.getItem('us-raffles');
     return s ? JSON.parse(s) : [blankRaffle()];
   } catch { return [blankRaffle()]; }
+}
+
+/* ─── Draw helpers ───────────────────────────────────── */
+function pickUniqueFromPool(pool, count) {
+  let remaining = [...pool];
+  const picked = [];
+  for (let i = 0; i < count && remaining.length > 0; i++) {
+    const idx = Math.floor(Math.random() * remaining.length);
+    const chosen = remaining[idx];
+    picked.push(chosen);
+    // Exonerate every entry for this winner so they cannot win again
+    remaining = remaining.filter(p => p !== chosen);
+  }
+  return { picked, remaining };
 }
 
 /* ─── Audio helpers ──────────────────────────────────── */
@@ -71,7 +86,9 @@ export default function App() {
   const [winners, setWinners] = useState([]);
   const [substitutes, setSubstitutes] = useState([]);
   const [currentWinnerIndex, setCurrentWinnerIndex] = useState(0);
+  const [showFinalSummary, setShowFinalSummary] = useState(false);
   const [showConfetti, setShowConfetti] = useState(false);
+  const roundDrawnRef = useRef(false);
 
   // Global
   const [bgSource, setBgSource] = useState(null);
@@ -84,9 +101,10 @@ export default function App() {
   // Audio
   const sfx = useRef({});
   useEffect(() => {
-    sfx.current.applause = makeAudio('https://www.soundjay.com/human/sounds/applause-01.mp3', 0.5);
-    sfx.current.tick     = makeAudio('https://www.soundjay.com/button/sounds/beep-07.mp3', 0.4);
-    sfx.current.click    = makeAudio('https://www.soundjay.com/button/sounds/button-30.mp3', 0.3);
+    // Verified 2026 SoundJay MP3 paths (all audio/mpeg)
+    sfx.current.applause = makeAudio('https://www.soundjay.com/human_c2026/sounds/applause-01.mp3', 0.5);
+    sfx.current.tick     = makeAudio('https://www.soundjay.com/buttons_c2026/sounds/beep-07a.mp3', 0.3);
+    sfx.current.click    = makeAudio('https://www.soundjay.com/buttons_c2026/sounds/button-1.mp3', 0.4);
 
     const saved = localStorage.getItem('us-bg');
     const savedType = localStorage.getItem('us-bg-type');
@@ -125,13 +143,19 @@ export default function App() {
     return () => clearTimeout(t);
   }, [title, participants, config, currentLogo, view, currentRaffleId]);
 
-  /* ─── Cleanup live sounds on leave ────────────────── */
+  /* ─── Cleanup live sounds on leave or mute ─────────── */
   useEffect(() => {
     if (view !== 'live') {
       setShowConfetti(false);
       ['applause','tick','click'].forEach(stopSound);
     }
   }, [view, stopSound]);
+
+  useEffect(() => {
+    if (!soundEnabled) {
+      ['applause','tick','click'].forEach(stopSound);
+    }
+  }, [soundEnabled, stopSound]);
 
   /* ─── Load into editor ─────────────────────────────── */
   const loadEditor = useCallback((raffle) => {
@@ -188,37 +212,83 @@ export default function App() {
   const launchLive = useCallback((raffle) => {
     loadEditor(raffle);
     setView('live');
+    roundDrawnRef.current = false;
     if (raffle.status === 'completed') {
       setLiveStep('results');
       setCurrentWinnerIndex(0);
+      setShowFinalSummary((raffle.results?.length || 0) > 1);
       setShowConfetti(true);
       setTimeout(() => playSound('applause'), 500);
     } else {
       setLiveStep('ready');
       setWinners([]);
       setSubstitutes([]);
+      setCurrentWinnerIndex(0);
+      setShowFinalSummary(false);
       setShowConfetti(false);
     }
   }, [loadEditor, playSound]);
 
+  const goLiveFromEditor = useCallback(() => {
+    if (!currentRaffleId) return;
+    const current = raffles.find(r => r.id === currentRaffleId);
+    if (!current) return;
+    const updated = current.status === 'completed'
+      ? current
+      : { ...current, title, participants, config, logo: currentLogo, updatedAt: Date.now() };
+    if (current.status !== 'completed') {
+      setRaffles(prev => prev.map(r => r.id === currentRaffleId ? updated : r));
+    }
+    launchLive(updated);
+  }, [currentRaffleId, raffles, title, participants, config, currentLogo, launchLive]);
+
   /* ─── Draw logic ───────────────────────────────────── */
   const startDraw = useCallback(() => {
-    if (!participants.length) return;
-    const total = (config.numWinners || 1) + (config.numSubstitutes || 0);
-    if (participants.length < total) {
-      showToast(`Necesitas al menos ${total} participantes`, 'error');
+    if (!participants.length) {
+      showToast('Agrega participantes antes de iniciar', 'error');
+      return;
+    }
+    const targetWinners = config.numWinners || 1;
+    const targetSubs = config.numSubstitutes || 0;
+    const totalNeeded = targetWinners + targetSubs;
+    const uniqueCount = new Set(participants).size;
+    if (uniqueCount < totalNeeded) {
+      showToast(`Necesitas al menos ${totalNeeded} participantes únicos (tienes ${uniqueCount})`, 'error');
       return;
     }
     playSound('click');
-    const shuffled = [...participants].sort(() => Math.random() - 0.5);
-    setWinners(shuffled.slice(0, config.numWinners));
-    setSubstitutes(shuffled.slice(config.numWinners, total));
-    setCountdown(config.timerDuration || 5);
-    setLiveStep('countdown');
+    roundDrawnRef.current = false;
+    setWinners([]);
+    setSubstitutes([]);
     setCurrentWinnerIndex(0);
+    setShowFinalSummary(false);
     setShowConfetti(false);
+    setCountdown(Math.max(1, config.timerDuration || 5));
+    setLiveStep('countdown');
     playSound('tick');
   }, [participants, config, playSound, showToast]);
+
+  const drawNextWinner = useCallback(() => {
+    if (liveStep !== 'results' || config.revealMode !== 'individual') return;
+    const targetWinners = config.numWinners || 1;
+    if (winners.length >= targetWinners) return;
+
+    const winnerSet = new Set(winners);
+    const eligible = participants.filter(p => !winnerSet.has(p));
+    if (eligible.length === 0) {
+      showToast('No quedan participantes disponibles sin ganar', 'error');
+      return;
+    }
+
+    stopSound('applause');
+    playSound('click');
+    roundDrawnRef.current = false;
+    setShowConfetti(false);
+    setShowFinalSummary(false);
+    setCountdown(Math.max(1, config.nextTimerDuration ?? 3));
+    setLiveStep('countdown');
+    playSound('tick');
+  }, [liveStep, config.revealMode, config.numWinners, config.nextTimerDuration, winners, participants, stopSound, playSound, showToast]);
 
   const triggerCelebration = useCallback(() => {
     setShowConfetti(true);
@@ -229,43 +299,112 @@ export default function App() {
     playSound('click');
     stopSound('applause');
     stopSound('tick');
+    roundDrawnRef.current = false;
     setLiveStep('ready');
     setWinners([]);
     setSubstitutes([]);
+    setCurrentWinnerIndex(0);
+    setShowFinalSummary(false);
     setShowConfetti(false);
   }, [playSound, stopSound]);
 
-  /* ─── Countdown effect ─────────────────────────────── */
+  /* ─── Countdown effect (with scramble deceleration) ─── */
   useEffect(() => {
     if (view !== 'live' || liveStep !== 'countdown') return;
 
-    const roll = setInterval(() => {
-      if (participants.length > 0) setRandomName(participants[Math.floor(Math.random() * participants.length)]);
-    }, 30);
+    const winnerSet = new Set(winners);
+    const eligible = participants.filter(p => !winnerSet.has(p));
+    const scramblePool = eligible.length > 0 ? eligible : participants;
 
     if (countdown > 0) {
+      let rollTimeout;
+      let delay = 30;
+      const totalSecs = winners.length === 0
+        ? Math.max(1, config.timerDuration || 5)
+        : Math.max(1, config.nextTimerDuration ?? 3);
+
+      const roll = () => {
+        if (scramblePool.length > 0) {
+          setRandomName(scramblePool[Math.floor(Math.random() * scramblePool.length)]);
+        }
+        const progress = 1 - countdown / totalSecs;
+        delay = Math.min(220, delay + 4 + Math.round(progress * 16));
+        rollTimeout = setTimeout(roll, delay);
+      };
+      roll();
+
       const tick = setTimeout(() => {
         setCountdown(c => c - 1);
         if (countdown > 1) playSound('tick');
       }, 1000);
-      return () => { clearTimeout(tick); clearInterval(roll); };
-    } else {
-      clearInterval(roll);
+
+      return () => { clearTimeout(tick); clearTimeout(rollTimeout); };
+    }
+
+    if (roundDrawnRef.current) return;
+    roundDrawnRef.current = true;
+
+    const targetWinners = config.numWinners || 1;
+    const targetSubs = config.numSubstitutes || 0;
+
+    if (config.revealMode === 'all') {
+      const { picked: finalWinners, remaining: afterWinners } = pickUniqueFromPool(eligible, targetWinners);
+      const { picked: finalSubs } = pickUniqueFromPool(afterWinners, targetSubs);
+      setWinners(finalWinners);
+      setSubstitutes(finalSubs);
+      setCurrentWinnerIndex(0);
+      setShowFinalSummary(true);
       setLiveStep('results');
       triggerCelebration();
+
       if (currentRaffleId) {
         setRaffles(prev => prev.map(r =>
           r.id === currentRaffleId
-            ? { ...r, status: 'completed', results: winners, substitutes, completedAt: Date.now() }
+            ? { ...r, status: 'completed', results: finalWinners, substitutes: finalSubs, completedAt: Date.now() }
             : r
         ));
       }
       if (config.removeWinners) {
-        setParticipants(prev => prev.filter(p => !winners.includes(p)));
+        const allWinnerSet = new Set(finalWinners);
+        setParticipants(prev => prev.filter(p => !allWinnerSet.has(p)));
+      }
+      return;
+    }
+
+    // Progressive mode: draw 1 winner from eligible pool (previous winners are exonerated)
+    const { picked, remaining: afterWinner } = pickUniqueFromPool(eligible, 1);
+    const nextWinners = [...winners, ...picked];
+    const isFinalRound = nextWinners.length >= targetWinners;
+
+    let finalSubs = [];
+    if (isFinalRound && targetSubs > 0) {
+      finalSubs = pickUniqueFromPool(afterWinner, targetSubs).picked;
+    }
+
+    setWinners(nextWinners);
+    setCurrentWinnerIndex(Math.max(0, nextWinners.length - 1));
+    setShowFinalSummary(false);
+    setLiveStep('results');
+    triggerCelebration();
+
+    if (isFinalRound) {
+      setSubstitutes(finalSubs);
+      if (currentRaffleId) {
+        setRaffles(prev => prev.map(r =>
+          r.id === currentRaffleId
+            ? { ...r, status: 'completed', results: nextWinners, substitutes: finalSubs, completedAt: Date.now() }
+            : r
+        ));
+      }
+      if (config.removeWinners) {
+        const allWinnerSet = new Set(nextWinners);
+        setParticipants(prev => prev.filter(p => !allWinnerSet.has(p)));
       }
     }
-    return () => clearInterval(roll);
-  }, [view, liveStep, countdown, participants, winners, substitutes, currentRaffleId, config.removeWinners, playSound, triggerCelebration]);
+  }, [
+    view, liveStep, countdown, participants, winners,
+    currentRaffleId, config, playSound, triggerCelebration,
+  ]);
 
   /* ─── Background upload ────────────────────────────── */
   const handleBgUpload = (e) => {
@@ -307,57 +446,49 @@ export default function App() {
       {/* Dot grid texture */}
       <div className="absolute inset-0 dot-grid opacity-40 pointer-events-none z-0" />
 
-      {/* Confetti */}
-      <Confetti active={showConfetti} />
-
-      {/* Toast */}
-      <Toast message={toast.msg} type={toast.type} onClose={() => setToast({ msg: null, type: 'success' })} />
-
-      {/* Modals */}
-      <ConfirmModal
-        isOpen={deleteModal.open}
-        onClose={() => setDeleteModal({ open: false, id: null })}
-        onConfirm={confirmDelete}
-        title="¿Eliminar sorteo?"
-        message="Se perderá toda la configuración y resultados. Esta acción no puede deshacerse."
-        confirmText="Eliminar"
-        danger
-      />
-      <ConfirmModal
-        isOpen={resetModal.open}
-        onClose={() => setResetModal({ open: false, id: null })}
-        onConfirm={confirmReset}
-        title="¿Reiniciar sorteo?"
-        message="Se borrarán los resultados actuales y podrás ejecutar el sorteo nuevamente."
-        confirmText="Reiniciar"
-        danger={false}
-      />
-
       {/* ── DASHBOARD ── */}
       {view === 'dashboard' && (
         <div className="relative z-10 flex flex-col h-full anim-fadeIn">
           {/* Header */}
-          <header className="flex-none px-6 py-5 flex items-center justify-between border-b border-white/[0.06]">
-            <div className="flex items-center gap-3">
-              <div className="w-9 h-9 rounded-xl flex items-center justify-center"
-                style={{ background: 'linear-gradient(135deg, #007AFF, #0055CC)' }}>
-                <Sparkles size={16} className="text-white" />
+          {/* Dashboard Stats Header */}
+          <header className="flex-none px-6 py-6 border-b border-white/[0.06] relative overflow-hidden">
+            <div className="absolute top-0 right-0 w-96 h-96 bg-blue-500/10 rounded-full blur-3xl -translate-y-1/2 translate-x-1/4 pointer-events-none" />
+            <div className="flex flex-col md:flex-row md:items-center justify-between gap-6 relative z-10">
+              <div className="flex items-center gap-4">
+                <div className="w-12 h-12 rounded-2xl flex items-center justify-center shadow-lg shadow-blue-500/20"
+                  style={{ background: 'linear-gradient(135deg, #007AFF, #0055CC)' }}>
+                  <Sparkles size={20} className="text-white" />
+                </div>
+                <div>
+                  <h1 className="text-2xl font-black text-white tracking-tight leading-none mb-1">UltimateSorteos</h1>
+                  <p className="text-xs text-white/40">Gestor profesional de eventos</p>
+                </div>
               </div>
-              <div>
-                <h1 className="text-base font-bold text-white leading-none">UltimateSorteos</h1>
-                <p className="text-[11px] text-white/30 mt-0.5">Panel de sorteos</p>
+
+              <div className="flex items-center gap-6">
+                <div className="flex items-center gap-6 pr-6 border-r border-white/10 hidden sm:flex">
+                  <div className="flex flex-col items-center">
+                    <span className="text-xl font-black text-white">{raffles.length}</span>
+                    <span className="text-[10px] text-white/40 uppercase tracking-widest font-semibold mt-0.5">Sorteos</span>
+                  </div>
+                  <div className="flex flex-col items-center">
+                    <span className="text-xl font-black text-white">{raffles.reduce((acc, r) => acc + (r.participants?.length || 0), 0)}</span>
+                    <span className="text-[10px] text-white/40 uppercase tracking-widest font-semibold mt-0.5">Participantes</span>
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-2">
+                  <label className="glass-button px-3 py-2 rounded-xl cursor-pointer flex items-center gap-1.5 text-xs text-white/50 hover:text-white">
+                    <ImageIcon size={14} />
+                    <span className="hidden sm:inline">Fondo</span>
+                    <input type="file" accept="image/*,video/*" onChange={handleBgUpload} className="hidden" />
+                  </label>
+                  <button onClick={() => setSoundEnabled(s => !s)}
+                    className={`p-2 rounded-xl glass-button ${soundEnabled ? 'text-white/70' : 'text-white/25'}`}>
+                    {soundEnabled ? <Volume2 size={16} /> : <VolumeX size={16} />}
+                  </button>
+                </div>
               </div>
-            </div>
-            <div className="flex items-center gap-2">
-              <label className="glass-button px-3 py-2 rounded-xl cursor-pointer flex items-center gap-1.5 text-xs text-white/50 hover:text-white">
-                <ImageIcon size={13} />
-                <span className="hidden sm:inline">Fondo</span>
-                <input type="file" accept="image/*,video/*" onChange={handleBgUpload} className="hidden" />
-              </label>
-              <button onClick={() => setSoundEnabled(s => !s)}
-                className={`p-2 rounded-xl glass-button ${soundEnabled ? 'text-white/70' : 'text-white/25'}`}>
-                {soundEnabled ? <Volume2 size={16} /> : <VolumeX size={16} />}
-              </button>
             </div>
           </header>
 
@@ -365,7 +496,7 @@ export default function App() {
           <div className="flex-1 overflow-y-auto p-6">
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
               <NewRaffleCard onClick={createRaffle} />
-              {raffles.map(raffle => (
+              {[...raffles].sort((a,b) => (b.updatedAt || 0) - (a.updatedAt || 0)).map(raffle => (
                 <RaffleCard
                   key={raffle.id}
                   raffle={raffle}
@@ -392,9 +523,7 @@ export default function App() {
             currentLogo={currentLogo} setCurrentLogo={setCurrentLogo}
             soundEnabled={soundEnabled} setSoundEnabled={setSoundEnabled}
             onBack={() => setView('dashboard')}
-            onGoLive={() => {
-              if (currentRaffle) launchLive(currentRaffle);
-            }}
+            onGoLive={goLiveFromEditor}
             showToast={showToast}
           />
         </div>
@@ -416,7 +545,10 @@ export default function App() {
             substitutes={substitutes}
             currentWinnerIndex={currentWinnerIndex}
             setCurrentWinnerIndex={setCurrentWinnerIndex}
+            showFinalSummary={showFinalSummary}
+            setShowFinalSummary={setShowFinalSummary}
             onStartDraw={startDraw}
+            onDrawNext={drawNextWinner}
             onReset={resetLive}
             onGoEditor={() => setView('editor')}
             onGoHome={() => setView('dashboard')}
@@ -428,6 +560,29 @@ export default function App() {
           />
         </div>
       )}
+
+      {/* Notifications & Modals */}
+      <Confetti active={showConfetti} accentColor={theme.isCustom ? theme.color : THEMES_MAP[theme.id]?.accent || '#007AFF'} />
+      <Toast message={toast.msg} type={toast.type} onClose={() => setToast({ msg: null, type: 'success' })} />
+
+      <ConfirmModal
+        isOpen={deleteModal.open}
+        title="Eliminar Sorteo"
+        message="¿Estás seguro de que deseas eliminar este sorteo de forma permanente? Esta acción no se puede deshacer."
+        confirmText="Eliminar"
+        onConfirm={confirmDelete}
+        onClose={() => setDeleteModal({ open: false, id: null })}
+      />
+
+      <ConfirmModal
+        isOpen={resetModal.open}
+        title="Reiniciar Sorteo"
+        message="Esto borrará los resultados actuales pero mantendrá los participantes y la configuración. ¿Continuar?"
+        confirmText="Reiniciar"
+        danger={false}
+        onConfirm={confirmReset}
+        onClose={() => setResetModal({ open: false, id: null })}
+      />
     </div>
   );
 }

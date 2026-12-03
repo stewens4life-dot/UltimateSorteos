@@ -27,79 +27,125 @@ function Section({ title, icon: Icon, children, defaultOpen = true }) {
   );
 }
 
-/* ─────────────────────────────────────────────────────── */
-function SliderField({ label, value, min, max, onChange, accent }) {
-  return (
-    <div>
-      <div className="flex items-center justify-between mb-2.5">
-        <label className="text-xs font-medium text-white/40 uppercase tracking-wider">{label}</label>
-        <span className="text-sm font-bold text-white tabular-nums">{value}</span>
-      </div>
-      <input
-        type="range" min={min} max={max} value={value}
-        onChange={e => onChange(parseInt(e.target.value))}
-        style={{ accentColor: accent || 'white' }}
-        className="w-full"
-      />
-    </div>
-  );
-}
-
 /* ─── Spinner / Stepper ─────────────────────────────────── */
-function SpinnerField({ label, value, min = 1, max = 120, onChange }) {
-  const hold = useRef(null);
+function SpinnerField({ label, hint, value, min = 1, max = 120, unit = 'seg', onChange }) {
+  const timeoutRef = useRef(null);
+  const intervalRef = useRef(null);
+  const containerRef = useRef(null);
   const valueRef = useRef(value);
-  useEffect(() => { valueRef.current = value; }, [value]);
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState(String(value));
 
-  const step = (dir) => {
-    const next = Math.min(max, Math.max(min, valueRef.current + dir));
+  useEffect(() => {
+    valueRef.current = value;
+    if (!editing) setDraft(String(value));
+  }, [value, editing]);
+
+  const clamp = useCallback((n) => Math.min(max, Math.max(min, n)), [min, max]);
+
+  const step = useCallback((dir) => {
+    const next = clamp(valueRef.current + dir);
     valueRef.current = next;
     onChange(next);
-  };
+  }, [clamp, onChange]);
+
+  const stopHold = useCallback(() => {
+    clearTimeout(timeoutRef.current);
+    clearInterval(intervalRef.current);
+  }, []);
 
   const startHold = (dir) => {
+    stopHold();
     step(dir);
-    hold.current = setTimeout(() => {
-      hold.current = setInterval(() => step(dir), 80);
+    timeoutRef.current = setTimeout(() => {
+      intervalRef.current = setInterval(() => step(dir), 80);
     }, 400);
   };
-  const stopHold = () => {
-    clearTimeout(hold.current);
-    clearInterval(hold.current);
-  };
 
-  const onWheel = (e) => {
-    e.preventDefault();
-    step(e.deltaY < 0 ? 1 : -1);
+  useEffect(() => stopHold, [stopHold]);
+
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+    const handleWheel = (e) => {
+      e.preventDefault();
+      step(e.deltaY < 0 ? 1 : -1);
+    };
+    el.addEventListener('wheel', handleWheel, { passive: false });
+    return () => el.removeEventListener('wheel', handleWheel);
+  }, [step]);
+
+  const commitDraft = () => {
+    setEditing(false);
+    const parsed = parseInt(draft, 10);
+    if (!Number.isNaN(parsed)) {
+      const next = clamp(parsed);
+      valueRef.current = next;
+      onChange(next);
+      setDraft(String(next));
+    } else {
+      setDraft(String(valueRef.current));
+    }
   };
 
   return (
     <div>
-      <label className="text-xs font-medium text-white/40 uppercase tracking-wider block mb-2.5">{label}</label>
+      <div className="flex items-baseline justify-between gap-2 mb-2">
+        <label className="text-xs font-medium text-white/40 uppercase tracking-wider truncate">{label}</label>
+        {hint && <span className="text-[10px] text-white/25 truncate">{hint}</span>}
+      </div>
       <div
+        ref={containerRef}
         className="flex items-center glass-card rounded-2xl overflow-hidden h-12 select-none"
-        onWheel={onWheel}
       >
         {/* Minus */}
         <button
+          type="button"
           onMouseDown={() => startHold(-1)} onMouseUp={stopHold} onMouseLeave={stopHold}
           onTouchStart={() => startHold(-1)} onTouchEnd={stopHold}
-          className="w-12 h-full flex items-center justify-center text-white/40 hover:text-white hover:bg-white/10 active:bg-white/15 transition-colors text-2xl font-thin flex-shrink-0 border-r border-white/[0.06]"
+          disabled={value <= min}
+          className="w-10 h-full flex items-center justify-center text-white/40 hover:text-white hover:bg-white/10 active:bg-white/15 disabled:opacity-25 disabled:pointer-events-none transition-colors text-xl font-thin flex-shrink-0 border-r border-white/[0.06]"
         >−</button>
 
-        {/* Value display */}
-        <div className="flex-1 flex flex-col items-center justify-center relative">
+        {/* Value display / direct input */}
+        <div
+          onClick={() => { if (!editing) { setDraft(String(value)); setEditing(true); } }}
+          className="flex-1 h-full flex flex-col items-center justify-center relative cursor-text px-1"
+          title="Haz clic para escribir un número"
+        >
           <div className="absolute inset-x-0 top-0 h-px bg-white/[0.05]" />
           <div className="absolute inset-x-0 bottom-0 h-px bg-white/[0.05]" />
-          <span className="text-lg font-black text-white tabular-nums leading-none">{value}</span>
-          <span className="text-[10px] text-white/25 uppercase tracking-widest mt-0.5">seg</span>
+          {editing ? (
+            <input
+              type="number"
+              min={min}
+              max={max}
+              value={draft}
+              autoFocus
+              onFocus={e => e.target.select()}
+              onChange={e => setDraft(e.target.value)}
+              onBlur={commitDraft}
+              onKeyDown={e => {
+                if (e.key === 'Enter') commitDraft();
+                if (e.key === 'Escape') { setEditing(false); setDraft(String(value)); }
+              }}
+              className="w-full text-center bg-transparent text-base font-black text-white tabular-nums focus:outline-none [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+            />
+          ) : (
+            <>
+              <span className="text-base font-black text-white tabular-nums leading-none">{value}</span>
+              <span className="text-[9px] text-white/30 uppercase tracking-widest mt-0.5">{unit}</span>
+            </>
+          )}
         </div>
 
         {/* Plus */}
         <button
+          type="button"
           onMouseDown={() => startHold(1)} onMouseUp={stopHold} onMouseLeave={stopHold}
           onTouchStart={() => startHold(1)} onTouchEnd={stopHold}
-          className="w-12 h-full flex items-center justify-center text-white/40 hover:text-white hover:bg-white/10 active:bg-white/15 transition-colors text-2xl font-thin flex-shrink-0 border-l border-white/[0.06]"
+          disabled={value >= max}
+          className="w-10 h-full flex items-center justify-center text-white/40 hover:text-white hover:bg-white/10 active:bg-white/15 disabled:opacity-25 disabled:pointer-events-none transition-colors text-xl font-thin flex-shrink-0 border-l border-white/[0.06]"
         >+</button>
       </div>
     </div>
@@ -115,6 +161,7 @@ export default function EditorView({
 }) {
   const [isEditing, setIsEditing] = useState(false);
   const [inputText, setInputText] = useState('');
+  const [searchQuery, setSearchQuery] = useState('');
   const [dupModal, setDupModal] = useState({ open: false, pending: [], existingCount: 0, selfCount: 0 });
   const fileInputRef = useRef(null);
 
@@ -122,8 +169,12 @@ export default function EditorView({
   const accent = theme.isCustom ? theme.color : THEMES_MAP[theme.id]?.accent || '#007AFF';
   const isDone = raffle?.status === 'completed';
 
-  // Count duplicates within the current participants list
-  const selfDuplicateCount = participants.length - new Set(participants).size;
+  // Count unique & duplicate participants
+  const uniqueParticipantCount = new Set(participants).size;
+  const selfDuplicateCount = participants.length - uniqueParticipantCount;
+  const numWinners = config.numWinners || 1;
+  const numSubstitutes = config.numSubstitutes || 0;
+  const neededTotal = numWinners + numSubstitutes;
 
   const handleFileUpload = useCallback((e) => {
     const file = e.target.files?.[0];
@@ -306,7 +357,7 @@ export default function EditorView({
               </div>
             </div>
 
-            <div className="flex-1 overflow-hidden p-3">
+            <div className="flex-1 overflow-hidden flex flex-col p-3">
               {isEditing ? (
                 <textarea
                   value={inputText}
@@ -315,21 +366,53 @@ export default function EditorView({
                   placeholder="Un nombre por línea…"
                   autoFocus
                 />
-              ) : participants.length === 0 ? (
-                <label className="flex flex-col items-center justify-center h-full cursor-pointer group rounded-2xl border-2 border-dashed border-white/[0.07] hover:border-white/15 transition-colors">
-                  <Upload size={28} className="text-white/20 group-hover:text-white/40 transition-colors mb-3" />
-                  <span className="text-sm text-white/30 group-hover:text-white/50 transition-colors">Subir .txt o .csv</span>
-                  <span className="text-[11px] text-white/20 mt-1">o haz clic en Editar</span>
-                  <input type="file" accept=".txt,.csv" onChange={handleFileUpload} className="hidden" />
-                </label>
               ) : (
-                <div className="h-full overflow-y-auto space-y-0.5">
-                  {participants.map((p, i) => (
-                    <div key={i} className="flex items-center gap-3 px-3 py-2 rounded-lg hover:bg-white/[0.04] transition-colors group">
-                      <span className="text-[11px] text-white/20 tabular-nums w-6 text-right flex-shrink-0">{i+1}</span>
-                      <span className="text-sm text-white/70 group-hover:text-white/90 transition-colors truncate">{p}</span>
+                <div className="flex flex-col h-full">
+                  <div className="mb-3 px-1 flex-shrink-0">
+                    <input
+                      type="text"
+                      value={searchQuery}
+                      onChange={(e) => setSearchQuery(e.target.value)}
+                      placeholder="Buscar participante..."
+                      className="glass-input w-full px-4 py-2.5 rounded-xl text-sm placeholder:text-white/20 focus:outline-none"
+                    />
+                  </div>
+                  
+                  {participants.length === 0 ? (
+                    <label className="flex flex-col items-center justify-center flex-1 cursor-pointer group rounded-2xl border-2 border-dashed border-white/[0.07] hover:border-white/15 transition-colors">
+                      <Upload size={28} className="text-white/20 group-hover:text-white/40 transition-colors mb-3" />
+                      <span className="text-sm text-white/30 group-hover:text-white/50 transition-colors">Subir .txt o .csv</span>
+                      <span className="text-[11px] text-white/20 mt-1">o escribe abajo / pulsa Editar</span>
+                      <input type="file" accept=".txt,.csv" onChange={handleFileUpload} className="hidden" />
+                    </label>
+                  ) : (
+                    <div className="flex-1 overflow-y-auto space-y-0.5">
+                      {participants
+                        .map((p, i) => ({ name: p, index: i }))
+                        .filter(p => String(p.name).toLowerCase().includes(searchQuery.toLowerCase()))
+                        .map((p) => (
+                          <div key={p.index} className="flex items-center gap-3 px-3 py-2 rounded-lg hover:bg-white/[0.04] transition-colors group">
+                            <span className="text-[11px] text-white/20 tabular-nums w-6 text-right flex-shrink-0">{p.index+1}</span>
+                            <span className="text-sm text-white/70 group-hover:text-white/90 transition-colors truncate">{p.name}</span>
+                          </div>
+                      ))}
                     </div>
-                  ))}
+                  )}
+
+                  <div className="mt-3 px-1 flex-shrink-0">
+                    <input
+                      type="text"
+                      placeholder="Añadir rápido y presiona Enter..."
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' && e.target.value.trim()) {
+                          setParticipants([...participants, e.target.value.trim()]);
+                          e.target.value = '';
+                          showToast('Participante añadido', 'success');
+                        }
+                      }}
+                      className="glass-input w-full px-4 py-2.5 rounded-xl text-sm placeholder:text-white/20 focus:outline-none border-t border-white/[0.06]"
+                    />
+                  </div>
                 </div>
               )}
             </div>
@@ -384,20 +467,73 @@ export default function EditorView({
 
               <div className="mt-4">
                 <Section title="Ganadores y tiempo" icon={Clock}>
-                  <div className="space-y-5 mt-2">
-                    <SliderField label="Ganadores" value={config.numWinners || 1}
-                      min={1} max={Math.max(1, participants.length)} accent={accent}
-                      onChange={v => setConfig(c => ({ ...c, numWinners: v }))} />
-                    <SliderField label="Suplentes" value={config.numSubstitutes || 0}
-                      min={0} max={Math.max(0, participants.length - (config.numWinners || 1))} accent={accent}
-                      onChange={v => setConfig(c => ({ ...c, numSubstitutes: v }))} />
-                    <SpinnerField
-                      label="Duración"
-                      value={config.timerDuration}
-                      min={1}
-                      max={120}
-                      onChange={v => setConfig(c => ({ ...c, timerDuration: v }))}
-                    />
+                  <div className="space-y-4 mt-2">
+                    <div className="grid grid-cols-2 gap-3">
+                      <SpinnerField
+                        label="Ganadores"
+                        value={numWinners}
+                        min={1}
+                        max={999}
+                        unit={numWinners === 1 ? 'ganador' : 'ganadores'}
+                        onChange={v => setConfig(c => ({ ...c, numWinners: v }))}
+                      />
+                      <SpinnerField
+                        label="Suplentes"
+                        value={numSubstitutes}
+                        min={0}
+                        max={999}
+                        unit={numSubstitutes === 1 ? 'suplente' : 'suplentes'}
+                        onChange={v => setConfig(c => ({ ...c, numSubstitutes: v }))}
+                      />
+                    </div>
+
+                    {config.revealMode === 'individual' ? (
+                      <div className="grid grid-cols-2 gap-3">
+                        <SpinnerField
+                          label="Cuenta inicial"
+                          hint="1er ganador"
+                          value={config.timerDuration || 5}
+                          min={1}
+                          max={120}
+                          unit="seg"
+                          onChange={v => setConfig(c => ({ ...c, timerDuration: v }))}
+                        />
+                        <SpinnerField
+                          label="Entre cada uno"
+                          hint="Sig. ganador"
+                          value={config.nextTimerDuration ?? 3}
+                          min={1}
+                          max={120}
+                          unit="seg"
+                          onChange={v => setConfig(c => ({ ...c, nextTimerDuration: v }))}
+                        />
+                      </div>
+                    ) : (
+                      <SpinnerField
+                        label="Duración"
+                        hint="Todos a la vez"
+                        value={config.timerDuration || 5}
+                        min={1}
+                        max={120}
+                        unit="seg"
+                        onChange={v => setConfig(c => ({ ...c, timerDuration: v }))}
+                      />
+                    )}
+
+                    {participants.length > 0 && neededTotal > uniqueParticipantCount && (
+                      <div className="flex items-start gap-2.5 p-3 rounded-xl bg-amber-500/10 border border-amber-500/20 text-[11px] text-amber-300 leading-relaxed">
+                        <AlertTriangle size={14} className="flex-shrink-0 mt-0.5 text-amber-400" />
+                        <span>
+                          Hay <strong>{uniqueParticipantCount}</strong> participantes únicos y configuraste <strong>{neededTotal}</strong> plazas (sin repetir ganador).
+                        </span>
+                      </div>
+                    )}
+
+                    {participants.length > 0 && selfDuplicateCount > 0 && neededTotal <= uniqueParticipantCount && (
+                      <p className="text-[11px] text-white/35 px-1 leading-relaxed">
+                        {uniqueParticipantCount} participantes únicos · {participants.length} participaciones (quien gane queda exonerado).
+                      </p>
+                    )}
                   </div>
                 </Section>
               </div>
@@ -415,6 +551,11 @@ export default function EditorView({
                       >{label}</button>
                     ))}
                   </div>
+                  <p className="text-[11px] text-white/35 mt-2.5 px-1 leading-relaxed">
+                    {config.revealMode === 'individual'
+                      ? 'Corre una cuenta regresiva por cada ganador, exonera a quien ya ganó y al final muestra todos juntos.'
+                      : 'Corre una sola cuenta regresiva y revela todos los ganadores al mismo tiempo.'}
+                  </p>
                 </Section>
               </div>
 

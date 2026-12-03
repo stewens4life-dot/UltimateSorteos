@@ -1,4 +1,4 @@
-import React, { useEffect } from 'react';
+import React, { useEffect, useMemo } from 'react';
 import { CheckCircle, AlertTriangle, X } from 'lucide-react';
 
 /* ─── Toast ─────────────────────────────────────────── */
@@ -125,18 +125,35 @@ export const DuplicateModal = ({ isOpen, onKeep, onRemove, selfCount = 0, existi
 
 /* ─── Confetti ──────────────────────────────────────── */
 const CONFETTI_COLORS = ['#007AFF','#30D158','#FF9F0A','#FF453A','#BF5AF2','#FFFFFF','#FFD60A'];
-export const Confetti = ({ active }) => {
+
+function adjustColor(color, amount) {
+  return '#' + color.replace(/^#/, '').replace(/../g, color => 
+    ('0'+Math.min(255, Math.max(0, parseInt(color, 16) + amount)).toString(16)).substr(-2)
+  );
+}
+
+export const Confetti = ({ active, accentColor }) => {
+  const colors = useMemo(() => (
+    accentColor
+      ? [accentColor, adjustColor(accentColor, 40), adjustColor(accentColor, -40), '#FFFFFF', '#FFF']
+      : CONFETTI_COLORS
+  ), [accentColor]);
+
+  const particles = useMemo(() => (
+    Array.from({ length: 120 }, (_, i) => ({
+      id: i,
+      x: Math.random() * 100,
+      delay: Math.random() * 2.5,
+      color: colors[i % colors.length],
+      speed: Math.random() * 2.5 + 2,
+      size: Math.random() * 8 + 5,
+      rot: Math.random() * 360,
+      shape: i % 3,
+    }))
+  ), [colors]);
+
   if (!active) return null;
-  const particles = Array.from({ length: 120 }, (_, i) => ({
-    id: i,
-    x: Math.random() * 100,
-    delay: Math.random() * 2.5,
-    color: CONFETTI_COLORS[i % CONFETTI_COLORS.length],
-    speed: Math.random() * 2.5 + 2,
-    size: Math.random() * 8 + 5,
-    rot: Math.random() * 360,
-    shape: i % 3,
-  }));
+
   return (
     <div className="fixed inset-0 pointer-events-none z-[90] overflow-hidden">
       {particles.map(p => (
